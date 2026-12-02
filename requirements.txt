@@ -1,0 +1,6 @@
+# 依赖（核心检索用标准库，下列为可选增强）
+openai>=1.0          # 也可不用：llm.py 用标准库 urllib 直连 DeepSeek
+pypdf>=4.0           # PDF 解析
+python-pptx>=0.6     # PPTX 解析
+streamlit>=1.30      # Streamlit 界面
+mcp>=1.0             # MCP Server（可选）
