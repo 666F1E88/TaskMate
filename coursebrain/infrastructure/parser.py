@@ -33,13 +33,41 @@ def _pdf_pages(path: Path) -> list[str]:
 
 
 def _pptx_pages(path: Path) -> list[str]:
+    """逐页提取 PPTX 文本：文本框 + 表格 + 组合形状内的文字，按版面顺序拼接。"""
     from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
 
     prs = Presentation(str(path))
     out = []
     for slide in prs.slides:
-        chunks = [shape.text for shape in slide.shapes if getattr(shape, "has_text_frame", False) and shape.text.strip()]
-        out.append("\n".join(chunks))
+        # (top, left, text)：按在页面上的位置排序，保持从上到下、从左到右的阅读顺序
+        chunks: list[tuple[int, int, str]] = []
+
+        def _collect(shapes) -> None:
+            for shape in shapes:
+                # 组合形状：递归处理里面嵌套的文本框和表格
+                if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                    _collect(shape.shapes)
+                    continue
+                # 表格：逐行逐单元格提取，用 " | " 拼接，保留表头与数据的对应关系
+                if getattr(shape, "has_table", False):
+                    lines = [
+                        " | ".join(cell.text.strip().replace("\n", " ") for cell in row.cells)
+                        for row in shape.table.rows
+                    ]
+                    lines = [ln for ln in lines if ln.strip(" |")]
+                    if lines:
+                        chunks.append((shape.top or 0, shape.left or 0, "【表格】\n" + "\n".join(lines)))
+                    continue
+                # 普通文本框 / 占位符
+                if getattr(shape, "has_text_frame", False):
+                    txt = shape.text.strip()
+                    if txt:
+                        chunks.append((shape.top or 0, shape.left or 0, txt))
+
+        _collect(slide.shapes)
+        chunks.sort(key=lambda item: (item[0], item[1]))
+        out.append("\n".join(item[2] for item in chunks))
     return out
 
 
