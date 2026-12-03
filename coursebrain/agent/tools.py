@@ -16,7 +16,7 @@ from ..infrastructure.database import Database
 TOOL_SCHEMAS = [
     {"type": "function", "function": {
         "name": "ingest_material",
-        "description": "把用户上传的课件（PDF/PPTX/TXT）解析入库。当用户说'上传''解析''我传了课件'时调用。",
+        "description": "把用户上传的课件（PDF/PPTX/DOCX/TXT）解析入库。当用户说'上传''解析''我传了课件'时调用。",
         "parameters": {"type": "object", "properties": {
             "file_path": {"type": "string", "description": "本机文件路径"}},
             "required": ["file_path"]}}},

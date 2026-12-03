@@ -10,7 +10,7 @@ from pathlib import Path
 from ..core.models import Page
 from .text import desensitize, is_ddl_sentence
 
-SUPPORTED = {".pdf", ".pptx", ".ppt", ".txt", ".md"}
+SUPPORTED = {".pdf", ".pptx", ".ppt", ".txt", ".md", ".docx"}
 MIN_CHARS = 10
 
 
@@ -78,13 +78,42 @@ def _text_pages(path: Path) -> list[str]:
     return parts or [content]
 
 
+def _docx_pages(path: Path) -> list[str]:
+    """docx 本质是 zip 包，用标准库读 word/document.xml，按 ~500 字切成若干页。
+
+    Word 没有固定分页，这里把相邻段落拼成一页，保证页码引用有合理粒度。
+    """
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("word/document.xml"))
+    paras = []
+    for p in root.iter(W + "p"):
+        text = "".join(t.text or "" for t in p.iter(W + "t")).strip()
+        if text:
+            paras.append(text)
+
+    pages, buf = [], ""
+    for para in paras:
+        if buf and len(buf) + len(para) > 500:
+            pages.append(buf)
+            buf = para
+        else:
+            buf = buf + "\n" + para if buf else para
+    if buf:
+        pages.append(buf)
+    return pages
+
+
 def parse_file(path: str | Path) -> ParseResult:
     """把文件解析成逐页文本并脱敏。失败时返回带 error 的结果，不抛异常给上层。"""
     p = Path(path)
     if not p.exists():
         return ParseResult([], 0, f"文件不存在：{p.name}")
     if p.suffix.lower() not in SUPPORTED:
-        return ParseResult([], 0, f"不支持的格式：{p.suffix}，仅支持 PDF/PPTX/TXT/MD")
+        return ParseResult([], 0, f"不支持的格式：{p.suffix}，仅支持 PDF/PPTX/DOCX/TXT/MD")
     if p.stat().st_size > 10 * 1024 * 1024:
         return ParseResult([], 0, "文件超过 10MB 限制")
 
@@ -93,6 +122,8 @@ def parse_file(path: str | Path) -> ParseResult:
             raw = _pdf_pages(p)
         elif p.suffix.lower() in (".pptx", ".ppt"):
             raw = _pptx_pages(p)
+        elif p.suffix.lower() == ".docx":
+            raw = _docx_pages(p)
         else:
             raw = _text_pages(p)
     except ImportError as e:

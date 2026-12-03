@@ -84,3 +84,34 @@ def load_settings() -> Settings:
 
 
 settings = load_settings()
+
+# 运行时可调参数的白名单：后台「系统配置」只允许改这几项。
+RUNTIME_KEYS = {
+    "min_score": float,
+    "min_term_cover": float,
+    "top_k": int,
+    "max_file_mb": int,
+    "model": str,
+}
+
+
+def update_runtime(**overrides) -> None:
+    """原地更新全局 settings（冻结 dataclass 用 object.__setattr__ 绕过）。
+
+    各模块都是 `from ..config import settings` 持有同一对象并在调用时读属性，
+    所以原地改立即全站生效，不用重启。
+    """
+    for key, value in overrides.items():
+        if key in RUNTIME_KEYS and hasattr(settings, key):
+            object.__setattr__(settings, key, RUNTIME_KEYS[key](value))
+
+
+def apply_db_overrides(db) -> None:
+    """启动时把 admin_config 里保存的运行参数覆盖到 settings。"""
+    for key, cast in RUNTIME_KEYS.items():
+        raw = db.get_config(f"runtime_{key}", "")
+        if raw:
+            try:
+                update_runtime(**{key: cast(raw)})
+            except (ValueError, TypeError):
+                pass

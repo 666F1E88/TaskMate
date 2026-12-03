@@ -15,6 +15,7 @@ class User:
     username: str
     nickname: str = ""
     role: str = "student"
+    status: str = "active"
 
 
 @dataclass

@@ -19,11 +19,11 @@ SYSTEM_PROMPT = """你在帮同学复习这门课，回答问题像讲题，不�
 
 
 def _excerpt(text: str) -> str:
-    """没有模型时，把命中页压成几条要点，比整段截断读起来自然。"""
+    """没有模型时，把命中页整理成要点列表；一页最多 8 条，基本覆盖整页内容。"""
     parts = [s.strip() for s in re.split(r"[。；;！!？?\n]+", text) if len(s.strip()) >= 10]
     if not parts:
-        return text[:200].strip()
-    return "\n".join(f"- {p}" for p in parts[:3])
+        return text[:400].strip()
+    return "\n".join(f"- {p}" for p in parts[:8])
 
 
 @dataclass

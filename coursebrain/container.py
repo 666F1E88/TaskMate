@@ -9,7 +9,7 @@ from .application.cards import FlashcardUseCase
 from .application.ddl import DdlUseCase
 from .application.ingest import IngestUseCase
 from .application.qa import QaUseCase
-from .config import settings
+from .config import apply_db_overrides, settings
 from .infrastructure.database import Database
 from .infrastructure.llm import LLMClient, LLMError
 
@@ -31,6 +31,7 @@ class Container:
 
 def build() -> Container:
     db = Database()
+    apply_db_overrides(db)
     llm = None
     if not settings.use_mock:
         try:

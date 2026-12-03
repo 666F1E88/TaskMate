@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 from pathlib import Path
@@ -56,6 +57,7 @@ class Database:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as c:
             c.executescript(SCHEMA)
+        self.ensure_admin()
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.path, check_same_thread=False)
@@ -72,6 +74,123 @@ class Database:
             pw = hashlib.sha256(b"demo123").hexdigest()
             c.execute("INSERT INTO users(username,password_hash,nickname) VALUES(?,?,?)", (username, pw, nickname))
             return int(c.execute("SELECT last_insert_rowid()").fetchone()[0])
+
+    # ---- 认证（登录/注册） ----
+    @staticmethod
+    def _hash_pw(password: str) -> str:
+        return hashlib.sha256(password.encode("utf-8")).hexdigest()
+
+    def register_user(self, username: str, password: str, nickname: str = "") -> tuple[bool, str]:
+        """注册学生账号。返回 (是否成功, 提示语)。"""
+        username = username.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_]{3,20}", username):
+            return False, "用户名要 3-20 位，只能是字母、数字或下划线"
+        if len(password) < 6:
+            return False, "密码至少 6 位"
+        with _LOCK, self._conn() as c:
+            if c.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+                return False, "这个用户名已经被注册了"
+            c.execute("INSERT INTO users(username,password_hash,nickname) VALUES(?,?,?)",
+                      (username, self._hash_pw(password), nickname.strip() or username))
+        return True, "注册成功，去登录吧"
+
+    def verify_user(self, username: str, password: str) -> User | None:
+        """校验用户名密码；账号被停用时视为校验失败。"""
+        with _LOCK, self._conn() as c:
+            row = c.execute("SELECT * FROM users WHERE username=?", (username.strip(),)).fetchone()
+            if not row or row["password_hash"] != self._hash_pw(password):
+                return None
+            if row["status"] != "active":
+                return None
+            return User(row["user_id"], row["username"], row["nickname"], row["role"],
+                        row["status"])
+
+    def user_status(self, username: str) -> str:
+        """给登录页区分「密码不对」和「账号被停用」。"""
+        with _LOCK, self._conn() as c:
+            row = c.execute("SELECT status FROM users WHERE username=?", (username.strip(),)).fetchone()
+            return str(row["status"]) if row else ""
+
+    def user_of(self, user_id: int) -> User | None:
+        with _LOCK, self._conn() as c:
+            row = c.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchone()
+            return (User(row["user_id"], row["username"], row["nickname"], row["role"],
+                         row["status"]) if row else None)
+
+    def ensure_admin(self) -> None:
+        """保证系统里有一个管理员账号（admin / admin123），幂等。"""
+        with _LOCK, self._conn() as c:
+            if not c.execute("SELECT 1 FROM users WHERE role='admin'").fetchone():
+                c.execute("INSERT INTO users(username,password_hash,nickname,role) VALUES(?,?,?,'admin')",
+                          ("admin", self._hash_pw("admin123"), "系统管理员"))
+
+    # ---- 后台管理查询 ----
+    def site_stats(self) -> dict:
+        """全站统计，不限用户。"""
+        with _LOCK, self._conn() as c:
+            def one(sql, args=()):
+                return int(c.execute(sql, args).fetchone()[0])
+            return {
+                "users": one("SELECT COUNT(*) FROM users"),
+                "active_users": one("SELECT COUNT(*) FROM users WHERE status='active'"),
+                "materials": one("SELECT COUNT(*) FROM materials"),
+                "pages": one("SELECT COUNT(*) FROM pages"),
+                "cards": one("SELECT COUNT(*) FROM flashcards"),
+                "qa": one("SELECT COUNT(*) FROM qa_records"),
+                "todos": one("SELECT COUNT(*) FROM todos"),
+            }
+
+    def list_users(self) -> list[dict]:
+        """用户列表，附带资料数与问答数，供后台用户管理。"""
+        with _LOCK, self._conn() as c:
+            rows = c.execute(
+                "SELECT u.*, "
+                "(SELECT COUNT(*) FROM materials m WHERE m.user_id=u.user_id) AS material_count, "
+                "(SELECT COUNT(*) FROM qa_records q WHERE q.user_id=u.user_id) AS qa_count "
+                "FROM users u ORDER BY u.user_id"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def set_user_status(self, user_id: int, status: str) -> None:
+        with _LOCK, self._conn() as c:
+            c.execute("UPDATE users SET status=? WHERE user_id=?", (status, user_id))
+
+    def all_materials(self) -> list[dict]:
+        """全站资料列表，附带所属用户名。"""
+        with _LOCK, self._conn() as c:
+            rows = c.execute(
+                "SELECT m.*, u.username FROM materials m "
+                "LEFT JOIN users u ON m.user_id=u.user_id ORDER BY m.upload_time DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def all_qa(self, limit: int = 300) -> list[dict]:
+        """全站问答记录，附带用户名，供后台问答监控。"""
+        with _LOCK, self._conn() as c:
+            rows = c.execute(
+                "SELECT q.*, u.username FROM qa_records q "
+                "LEFT JOIN users u ON q.user_id=u.user_id ORDER BY q.qa_id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["source_pages"] = json.loads(d["source_pages"] or "[]")
+                out.append(d)
+            return out
+
+    def qa_history(self, user_id: int) -> list[dict]:
+        """某个用户的问答历史（含时间），用于历史问答页。"""
+        with _LOCK, self._conn() as c:
+            rows = c.execute(
+                "SELECT * FROM qa_records WHERE user_id=? ORDER BY qa_id DESC", (user_id,)
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["source_pages"] = json.loads(d["source_pages"] or "[]")
+                out.append(d)
+            return out
 
     # ---- 资料 ----
     def add_material(self, user_id: int, filename: str, file_type: str, file_size: int,

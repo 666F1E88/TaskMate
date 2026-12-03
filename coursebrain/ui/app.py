@@ -19,6 +19,13 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
 from coursebrain.application.ddl import _similar_title  # noqa: E402
+from coursebrain.ui.admin_pages import (  # noqa: E402
+    page_admin_home, page_admin_materials, page_admin_qa,
+    page_admin_settings, page_admin_users,
+)
+from coursebrain.ui.auth import (  # noqa: E402
+    page_href, render_auth, resolve_token, revoke_token,
+)
 from coursebrain.application.seed import seed_demo_data  # noqa: E402
 from coursebrain.application.todos import (  # noqa: E402
     add_todo, list_todos, remove_todo, set_done,
@@ -31,7 +38,9 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-PAGE_KEYS = {"home", "qa", "cards", "ddl"}
+PAGE_KEYS = {"home", "qa", "cards", "ddl", "parse", "history",
+             "admin_home", "admin_users", "admin_materials", "admin_qa", "admin_settings"}
+ADMIN_KEYS = {"admin_home", "admin_users", "admin_materials", "admin_qa", "admin_settings"}
 DEFAULT_PAGE = "home"
 
 CUSTOM_CSS = """
@@ -183,6 +192,18 @@ CUSTOM_CSS = """
   .chat-empty-title {font-size:20px;font-weight:800;color:#111827;}
   .chat-empty-sub {font-size:13px;color:#94A0B2;margin-top:9px;line-height:1.75;}
   [data-testid="stChatInput"] {margin-top:14px;}
+
+  /* 顶栏 */
+  .topbar {display:flex;justify-content:flex-end;align-items:center;margin-bottom:6px;}
+
+  /* 解析预览 */
+  .page-sep {font-size:12px;font-weight:750;color:#4338CA;background:#EEF2FF;
+             border:1px solid #DDE3FB;border-radius:8px;padding:4px 12px;
+             display:inline-block;margin-bottom:10px;}
+  .page-text {font-size:13.5px;line-height:1.95;color:#1F2937;white-space:pre-wrap;}
+  .page-text mark {background:#FEF08A;color:#713F12;border-radius:4px;padding:0 3px;}
+  .ddl-flag {display:inline-block;background:#FFF7ED;color:#9A3412;border:1px solid #FED7AA;
+             border-radius:7px;font-size:11px;font-weight:650;padding:2px 9px;margin-left:8px;}
 </style>
 """
 
@@ -210,7 +231,8 @@ def current_page_key() -> str:
 
 
 def render_head(key: str, title: str, sub: str):
-    link = "" if key == "home" else '<a class="back" href="?page=home" target="_self">← 主页面</a>'
+    link = ("" if key == "home" else
+            f'<a class="back" href="{page_href("home")}" target="_self">← 主页面</a>')
     st.markdown(f'{link}<div class="page-title">{html.escape(title)}</div>'
                 f'<div class="page-sub">{html.escape(sub)}</div>', unsafe_allow_html=True)
 
@@ -345,7 +367,7 @@ def _upload_panel(uid: int) -> None:
         head_l, head_r = st.columns([5.4, 1], vertical_alignment="center")
         with head_l:
             st.markdown('<div class="panel-title">添加资料</div>'
-                        '<div class="panel-sub">把文件拖进下面的框，或点 Browse files；PDF、PPT、TXT、MD 都行，可以一次选多份</div>',
+                        '<div class="panel-sub">把文件拖进下面的框，或点 Browse files；PDF、PPT、Word、TXT、MD 都行，可以一次选多份</div>',
                         unsafe_allow_html=True)
         with head_r:
             if mats and st.button("收起", key="up_close", use_container_width=True):
@@ -357,7 +379,7 @@ def _upload_panel(uid: int) -> None:
             st.success(note["text"])
             if note.get("ddl"):
                 st.markdown(
-                    f'<a class="inline-link" href="?page=ddl" target="_self">'
+                    f'<a class="inline-link" href="{page_href("ddl")}" target="_self">'
                     f'里面提到 {note["ddl"]} 个截止日期，去待办看看 →</a>',
                     unsafe_allow_html=True)
 
@@ -365,7 +387,7 @@ def _upload_panel(uid: int) -> None:
         if not consent:
             st.caption("勾一下上面这句，就可以上传了。")
         uploaded = st.file_uploader(
-            "选择资料", type=["pdf", "pptx", "ppt", "txt", "md"],
+            "选择资料", type=["pdf", "pptx", "ppt", "txt", "md", "docx"],
             disabled=not consent, key="course_uploader", label_visibility="collapsed",
         )
         if consent and uploaded:
@@ -464,7 +486,7 @@ def page_home(uid: int):
          "作业和截止日期自动列出来，也能自己加。", "看待办 →"),
     ]
     cards_html = "".join(
-        f'<a class="feature-card" href="?page={key}" target="_self">'
+        f'<a class="feature-card" href="{page_href(key)}" target="_self">'
         f'<div class="feature-icon {icon}">{sigil}</div>'
         f'<div class="feature-title">{title}</div>'
         f'<div class="feature-desc">{desc}</div>'
@@ -472,6 +494,18 @@ def page_home(uid: int):
         for key, icon, sigil, title, desc, go in features
     )
     st.markdown(f'<div class="feature-grid">{cards_html}</div>', unsafe_allow_html=True)
+
+    quick = [("parse", "解析预览", "按页翻看提取出的文字，DDL 自动标黄"),
+             ("history", "历史问答", "回看你问过的所有问题")]
+    if st.session_state.get("role") == "admin":
+        quick.append(("admin_home", "后台管理", "用户 / 资料 / 问答 / 系统配置"))
+    quick_html = "".join(
+        f'<a class="feature-card" style="padding:15px 20px 13px;" href="{page_href(key)}" target="_self">'
+        f'<div class="feature-title" style="font-size:14px;">{title}</div>'
+        f'<div class="feature-desc" style="min-height:0;margin-top:4px;">{desc}</div></a>'
+        for key, title, desc in quick)
+    st.markdown(f'<div class="feature-grid" style="margin-top:14px;">{quick_html}</div>',
+                unsafe_allow_html=True)
 
     st.write("")
     cols = st.columns(4)
@@ -510,9 +544,25 @@ def _bubble_text(text: str) -> str:
     return safe.replace("\n", "<br>")
 
 
+FOLLOWUP_WORDS = ("还有", "另外", "其他", "继续", "接着", "后面", "再讲", "补充")
+
+
+def _is_followup(q: str) -> bool:
+    """短问题且带追问词，视为上一问的追问。"""
+    s = q.strip().rstrip("。？?！!")
+    return len(s) <= 18 and any(k in s for k in FOLLOWUP_WORDS)
+
+
 def _append_chat(uid: int, question: str, material_ids: list[int] | None = None) -> None:
+    # 追问（"除了第一点还有吗"）本身没有检索词，容易误拒答；
+    # 把上一问的关键词合并进来再检索，展示的问题仍是用户原话。
+    effective = question
+    prev = next((m["content"] for m in reversed(_active_conv()["msgs"])
+                 if m["role"] == "user"), "")
+    if prev and _is_followup(question):
+        effective = f"{prev} {question}"
     with st.spinner("正在翻资料…"):
-        result = get_container().qa.execute(uid, question, material_ids=material_ids)
+        result = get_container().qa.execute(uid, effective, material_ids=material_ids)
     msgs = _cur_msgs()
     msgs.append({"role": "user", "content": question})
     msgs.append({
@@ -829,16 +879,143 @@ def page_ddl(uid: int):
                     st.rerun()
 
 
+# ---------- 解析预览（对应原型 P4） ----------
+DATE_RE = re.compile(
+    r"(\d{4}[-年]\d{1,2}[-月]\d{1,2}[日号]?(?:\s*\d{1,2}:\d{2})?|\d{1,2}\s*月\s*\d{1,2}\s*[日号]?)")
+
+
+def page_parse(uid: int):
+    c = get_container()
+    mats = c.db.materials_of(uid)
+    render_head("parse", "解析预览", "按页翻看资料提取出的文字；识别到截止日期的句子会标黄。")
+    if not mats:
+        st.markdown('<div class="empty-box"><div class="empty-title">还没有资料</div>'
+                    '<div class="empty-sub">点右上角「上传资料」传一份课件，解析完就能在这逐页翻看。'
+                    '</div></div>', unsafe_allow_html=True)
+        return
+
+    names = {m.material_id: short_name(m.filename) for m in mats}
+    col_sel, col_go = st.columns([3.4, 2.6], vertical_alignment="center")
+    with col_sel:
+        pick = st.selectbox("选一份资料", [m.material_id for m in mats],
+                            format_func=lambda i: names.get(i, str(i)),
+                            label_visibility="collapsed")
+    with col_go:
+        st.markdown(f'<a class="inline-link" href="{page_href("qa")}" target="_self">去提问 →</a>'
+                    '&nbsp;&nbsp;&nbsp;'
+                    f'<a class="inline-link" href="{page_href("cards")}" target="_self">生成卡片 →</a>',
+                    unsafe_allow_html=True)
+
+    m = next(x for x in mats if x.material_id == pick)
+    pages = c.db.pages_of(uid, pick)
+    ddl_pages = sum(1 for p in pages if p.is_ddl)
+    st.markdown(
+        f'<div class="mat-line" style="margin:4px 0 14px;"><b>{html.escape(m.filename)}</b>'
+        f'{m.page_count} 页 · {m.upload_time[:16]} 上传'
+        + (f' · <span class="ddl-flag">{ddl_pages} 页含截止日期</span>' if ddl_pages else "")
+        + "</div>", unsafe_allow_html=True)
+
+    for p in pages:
+        with st.container(border=True):
+            flag = '<span class="ddl-flag">含 DDL</span>' if p.is_ddl else ""
+            st.markdown(f'<span class="page-sep">—— 第 {p.page_num} 页 ——</span>{flag}',
+                        unsafe_allow_html=True)
+            text = html.escape(p.text)
+            if p.is_ddl:
+                text = DATE_RE.sub(r"<mark>\1</mark>", text)
+            st.markdown(f'<div class="page-text">{text}</div>', unsafe_allow_html=True)
+
+
+# ---------- 历史问答（对应原型 P8） ----------
+def page_history(uid: int):
+    c = get_container()
+    render_head("history", "历史问答", "你问过的都在这，每条答案保留页码出处。")
+    records = c.db.qa_history(uid)
+    if not records:
+        st.markdown('<div class="empty-box"><div class="empty-title">还没有问过问题</div>'
+                    '<div class="empty-sub">到「课程问答」里问第一个问题，之后可以回这里翻看。'
+                    f'<a class="inline-link" href="{page_href("qa")}" target="_self">去提问 →</a>'
+                    '</div></div>', unsafe_allow_html=True)
+        return
+    st.markdown(f'<div class="mat-line" style="margin-bottom:12px;"><b>{len(records)} 条记录</b>'
+                f'按时间从新到旧</div>', unsafe_allow_html=True)
+    for r in records:
+        missed = "资料里没提到这个" in r["answer"]
+        badge = ('<span class="pri high">未命中·已拒答</span>' if missed else "")
+        with st.expander(f'{r["question"][:40]}{"…" if len(r["question"]) > 40 else ""}'
+                         f' · {str(r["created_at"])[:16]}'):
+            if badge:
+                st.markdown(badge, unsafe_allow_html=True)
+            st.write(r["answer"])
+            srcs = "".join(f'<span class="source-chip">{html.escape(s)}</span>'
+                           for s in r["source_pages"])
+            if srcs:
+                st.markdown(srcs, unsafe_allow_html=True)
+            st.caption(f"问答编号 QA-{r['qa_id']:04d}")
+
+
+# ---------- 顶栏：当前用户 + 退出 ----------
+def render_topbar() -> None:
+    nick = html.escape(st.session_state.get("nickname") or
+                       st.session_state.get("username") or "")
+    badge = (' <span class="pri mid" style="font-size:10px;">管理员</span>'
+             if st.session_state.get("role") == "admin" else "")
+    left, right = st.columns([6.6, 1], vertical_alignment="center")
+    with left:
+        st.markdown(f'<div class="hint" style="text-align:left;">你好，{nick}{badge}</div>',
+                    unsafe_allow_html=True)
+    with right:
+        if st.button("退出登录", key="logout", use_container_width=True):
+            revoke_token(st.session_state.get("sid", ""))
+            for key in ("uid", "username", "nickname", "role", "sid", "page", "convs",
+                        "active_conv", "conv_seq", "_last_page"):
+                st.session_state.pop(key, None)
+            try:
+                st.query_params.clear()
+            except Exception:
+                pass
+            st.rerun()
+
+
 def main():
     seed_demo_data()
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
-    uid = ensure_uid()
+    c = get_container()
+
+    # 登录门禁：没登录只渲染登录/注册页（原型 P1）。
+    # 站内链接是整页跳转，会开新会话，所以登录态放网址令牌里，跳过来先恢复。
+    uid = st.session_state.get("uid")
+    if not uid:
+        sid = st.query_params.get("sid", "")
+        tok_uid = resolve_token(sid) if sid else None
+        u = c.db.user_of(tok_uid) if tok_uid else None
+        if u and u.status == "active":
+            st.session_state.update(uid=u.user_id, username=u.username,
+                                    nickname=u.nickname, role=u.role, sid=sid)
+            uid = u.user_id
+    u = c.db.user_of(uid) if uid else None
+    if not uid or not u or u.status != "active":
+        for key in ("uid", "username", "nickname", "role", "sid"):
+            st.session_state.pop(key, None)
+        render_auth(c)
+        return
+
+    ensure_uid()
+    render_topbar()
     page_key = current_page_key()
     if st.session_state.get("_last_page") != page_key:
         st.session_state.show_upload = False
         st.session_state.show_add_todo = False
         st.session_state._last_page = page_key
-    pages = {"home": page_home, "qa": page_qa, "cards": page_cards, "ddl": page_ddl}
+
+    if page_key in ADMIN_KEYS:
+        {"admin_home": page_admin_home, "admin_users": page_admin_users,
+         "admin_materials": page_admin_materials, "admin_qa": page_admin_qa,
+         "admin_settings": page_admin_settings}[page_key](c)
+        return
+
+    pages = {"home": page_home, "qa": page_qa, "cards": page_cards, "ddl": page_ddl,
+             "parse": page_parse, "history": page_history}
     pages[page_key](uid)
 
 
