@@ -61,6 +61,24 @@ def local_cards(pages: list[Page], limit: int = 6) -> list[Flashcard]:
     return cards
 
 
+MASTERY_LABELS = {"new": "未复习", "known": "已掌握", "unknown": "待巩固"}
+
+
+def mastery_stats(cards: list[Flashcard]) -> dict:
+    """统计一组卡片的掌握情况（自测用）：总数 / 已掌握 / 待巩固 / 未复习 / 掌握率。"""
+    total = len(cards)
+    known = sum(1 for c in cards if c.mastery == "known")
+    unknown = sum(1 for c in cards if c.mastery == "unknown")
+    new = sum(1 for c in cards if c.mastery not in ("known", "unknown"))
+    return {
+        "total": total,
+        "known": known,
+        "unknown": unknown,
+        "new": new,
+        "rate": round(known / total, 4) if total else 0.0,
+    }
+
+
 class FlashcardUseCase:
     def __init__(self, db: Database, llm: LLMClient | None):
         self.db = db
