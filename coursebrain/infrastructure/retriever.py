@@ -2,32 +2,19 @@
 
 拒答是本项目的核心诚信机制：宁可说"资料里没提到这个"，也不编造。
 双阈值 = 相关度分数阈值 + 问题实词覆盖率阈值，防止虚词微弱命中导致误答。
+
+支持多查询合并检索：问题改写（同义扩展 / 追问补全 / 意图补词）后的
+多条查询分别打分取最高，但覆盖率与拒答仍以原问题核心词为准，
+保证"换个说法能命中"的同时不放宽拒答底线。
 """
 from __future__ import annotations
 
 import math
-import re
 from collections import Counter
 
-from ..core.models import Page, RetrievedPage
 from ..config import settings
-
-STOPWORDS = set("的了是在和与及或这那我你他她它们个把被从对为以之其有什么多少哪怎么请帮我一下问题请问关于".split())
-TOKEN_RE = re.compile(r"[\u4e00-\u9fff]+|[a-zA-Z0-9]+")
-
-
-def tokenize(text: str) -> list[str]:
-    """中文按 2-gram 切分，英文/数字按词切分。"""
-    tokens = []
-    for seg in TOKEN_RE.findall(text.lower()):
-        if re.match(r"[a-z0-9]", seg):
-            if len(seg) > 1:
-                tokens.append(seg)
-        elif len(seg) == 1:
-            tokens.append(seg)
-        else:
-            tokens.extend(seg[i:i + 2] for i in range(len(seg) - 1))
-    return [t for t in tokens if t not in STOPWORDS]
+from ..core.models import Page, RetrievedPage
+from ..core.textnorm import tokenize  # noqa: F401  （旧引用仍从本模块导入）
 
 
 class BM25:
@@ -60,21 +47,31 @@ class BM25:
         return total
 
 
-def retrieve(query: str, pages: list[Page], top_k: int | None = None) -> list[RetrievedPage]:
-    """检索相关页。分数过低或问题实词覆盖率过低 → 返回空（触发拒答）。"""
-    if not pages:
+def retrieve_rewritten(queries: list[str], pages: list[Page],
+                       core_query: str = "", top_k: int | None = None) -> list[RetrievedPage]:
+    """多查询检索。
+
+    queries      —— 原问题 + 同义扩展 + 意图补词 +（追问时的）上一问主题
+    core_query   —— 原问题的核心词，只用于计算覆盖率（拒答判定不被改写放宽）
+    """
+    if not pages or not queries:
         return []
     k = top_k or settings.top_k
     bm = BM25().fit([p.text for p in pages])
-    query_terms = set(tokenize(query))
-    scored = []
+    base_terms = set(tokenize(core_query)) or set(tokenize(queries[0]))
+    scored: list[RetrievedPage] = []
     for i, page in enumerate(pages):
-        score = bm.score(query, i)
+        score = max((bm.score(q, i) for q in queries), default=0.0)
         if score <= 0:
             continue
         page_terms = set(tokenize(page.text))
-        cover = len(query_terms & page_terms) / max(len(query_terms), 1)
+        cover = len(base_terms & page_terms) / max(len(base_terms), 1)
         if score >= settings.min_score and cover >= settings.min_term_cover:
             scored.append(RetrievedPage(page, score, cover))
     scored.sort(key=lambda r: -r.score)
     return scored[:k]
+
+
+def retrieve(query: str, pages: list[Page], top_k: int | None = None) -> list[RetrievedPage]:
+    """检索相关页（单查询入口，保留给旧调用方）。"""
+    return retrieve_rewritten([query], pages, core_query=query, top_k=top_k)
