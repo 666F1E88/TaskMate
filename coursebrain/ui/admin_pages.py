@@ -185,11 +185,13 @@ def page_admin_materials(c: Container) -> None:
             status_cls = {"ok": "", "parsing": "mid", "failed": "high"}.get(m["parse_status"], "")
             status_txt = {"ok": "解析完成", "parsing": "解析中", "failed": "解析失败"}.get(
                 m["parse_status"], m["parse_status"])
+            # 兼容 Python 3.10/3.11：f-string 表达式里不能出现反斜杠（原写法会 SyntaxError），
+            # 所以把这段 style 提前算好，再拼进模板。
+            status_style = '' if status_cls else ' style="background:#ECFDF5;color:#047857;"'
             with row:
                 st.markdown(
                     f'<div class="todo-item"><div class="ti-title">{html.escape(m["filename"])}</div>'
-                    f'<div class="ti-meta"><span class="pri {status_cls or "low"}"'
-                    f'{" style=\"background:#ECFDF5;color:#047857;\"" if not status_cls else ""}>'
+                    f'<div class="ti-meta"><span class="pri {status_cls or "low"}"{status_style}>'
                     f'{status_txt}</span>'
                     f'<span class="src-chip">{html.escape(m["username"] or "?")} · '
                     f'{m["file_type"].upper()} · {m["page_count"]} 页 · {str(m["upload_time"])[:16]}</span>'

@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
 from coursebrain.application.ddl import _similar_title  # noqa: E402
+from coursebrain.application.cards import mastery_stats  # noqa: E402
+from coursebrain.application.export import (  # noqa: E402
+    cards_to_anki, cards_to_csv, qa_to_csv, qa_to_markdown,
+)
 from coursebrain.ui.admin_pages import (  # noqa: E402
     page_admin_home, page_admin_materials, page_admin_qa,
     page_admin_settings, page_admin_users,
@@ -204,6 +208,17 @@ CUSTOM_CSS = """
   .page-text mark {background:#FEF08A;color:#713F12;border-radius:4px;padding:0 3px;}
   .ddl-flag {display:inline-block;background:#FFF7ED;color:#9A3412;border:1px solid #FED7AA;
              border-radius:7px;font-size:11px;font-weight:650;padding:2px 9px;margin-left:8px;}
+
+  /* 卡片自测（翻面背卡 + 掌握度） */
+  .quiz-progress {font-size:12px;color:#98A1B2;font-weight:750;letter-spacing:.5px;}
+  .quiz-q {font-size:22px;font-weight:800;color:#111827;line-height:1.55;margin:12px 0 8px 0;}
+  .quiz-a {font-size:14.5px;color:#1F2937;line-height:1.9;background:#F7F8FC;
+           border-left:3px solid #4F46E5;border-radius:10px;padding:13px 16px;}
+  .mastery-chip {display:inline-block;padding:3px 10px;border-radius:7px;font-size:11px;
+                 font-weight:700;border:1px solid transparent;margin:8px 6px 0 0;}
+  .mastery-known {background:#CCFBF1;color:#0D9488;border-color:#99F6E4;}
+  .mastery-unknown {background:#FEF3C7;color:#B45309;border-color:#FDE68A;}
+  .mastery-new {background:#F1F5F9;color:#64748B;border-color:#E2E8F0;}
 </style>
 """
 
@@ -684,10 +699,101 @@ def page_qa(uid: int):
 
 
 # ---------- 复习卡片 ----------
+MASTERY_SHORT = {"new": "未复习", "known": "已掌握", "unknown": "待巩固"}
+
+
+def _quiz_begin(cards: list) -> None:
+    """开一轮自测：把卡片 id 排成队列，答案先藏着。"""
+    st.session_state.quiz_ids = [c_.card_id for c_ in cards]
+    st.session_state.quiz_idx = 0
+    st.session_state.quiz_reveal = False
+    st.session_state.quiz_results = {}
+
+
+def _quiz_clear() -> None:
+    for key in ("quiz_ids", "quiz_idx", "quiz_reveal", "quiz_results"):
+        st.session_state.pop(key, None)
+
+
+def _render_quiz(uid: int, cards: list) -> None:
+    """自测面板：正面问题 → 显示答案 → 会了 / 还不会 → 下一张；答完给小结。"""
+    c = get_container()
+    by_id = {c_.card_id: c_ for c_ in cards}
+    ids = [i for i in (st.session_state.get("quiz_ids") or []) if i in by_id]
+    if not ids:
+        _quiz_clear()
+        return
+    st.session_state.quiz_ids = ids
+    idx = int(st.session_state.get("quiz_idx", 0))
+    results = st.session_state.setdefault("quiz_results", {})
+
+    with st.container(border=True):
+        if idx >= len(ids):
+            known = sum(1 for v in results.values() if v == "known")
+            unknown = sum(1 for v in results.values() if v == "unknown")
+            st.markdown('<div class="panel-title">这一轮背完了</div>'
+                        f'<div class="panel-sub">共 {len(ids)} 张：会了 {known} 张，'
+                        f'还不会 {unknown} 张。不会的会留在「待巩固」里，可以单独再背。</div>',
+                        unsafe_allow_html=True)
+            st.write("")
+            left, mid, right = st.columns(3)
+            if left.button(f"重背不会的（{unknown}）", type="primary", key="quiz_again",
+                           use_container_width=True, disabled=not unknown):
+                _quiz_begin([by_id[i] for i in ids if results.get(i) == "unknown"])
+                st.rerun()
+            if mid.button("重新背这一批", key="quiz_restart", use_container_width=True):
+                _quiz_begin(cards)
+                st.rerun()
+            if right.button("结束自测", key="quiz_end", use_container_width=True):
+                _quiz_clear()
+                st.rerun()
+            return
+
+        card = by_id[ids[idx]]
+        st.markdown(
+            f'<div class="quiz-progress">自测 · 第 {idx + 1} / {len(ids)} 张</div>'
+            f'<div class="quiz-q">{html.escape(card.question)}</div>',
+            unsafe_allow_html=True)
+
+        if not st.session_state.get("quiz_reveal"):
+            if st.button("显示答案", type="primary", key="quiz_show"):
+                st.session_state.quiz_reveal = True
+                st.rerun()
+            st.caption("先在心里答一遍再翻面；翻面后按实际情况点「会了」或「还不会」。")
+            return
+
+        st.markdown(f'<div class="quiz-a">{html.escape(card.answer)}</div>',
+                    unsafe_allow_html=True)
+        src = f"出自第 {card.source_page} 页"
+        if card.filename:
+            src += f" · {short_name(card.filename)}"
+        st.markdown(f'<span class="source-chip">{html.escape(src)}</span>',
+                    unsafe_allow_html=True)
+        st.write("")
+
+        left, right, quit_ = st.columns(3)
+        if left.button("会了", type="primary", key="quiz_known", use_container_width=True):
+            c.db.set_card_mastery(uid, card.card_id, "known")
+            results[card.card_id] = "known"
+            st.session_state.quiz_idx = idx + 1
+            st.session_state.quiz_reveal = False
+            st.rerun()
+        if right.button("还不会", key="quiz_unknown", use_container_width=True):
+            c.db.set_card_mastery(uid, card.card_id, "unknown")
+            results[card.card_id] = "unknown"
+            st.session_state.quiz_idx = idx + 1
+            st.session_state.quiz_reveal = False
+            st.rerun()
+        if quit_.button("退出自测", key="quiz_quit", use_container_width=True):
+            _quiz_clear()
+            st.rerun()
+
+
 def page_cards(uid: int):
     c = get_container()
     mats = c.db.materials_of(uid)
-    render_head("cards", "复习卡片", "把资料里的考点做成问答卡片，卡片背面标着出自哪一页。")
+    render_head("cards", "复习卡片",
+                "把资料里的考点做成问答卡片；可以翻面自测，记得住的算掌握、记不住的再背一遍。")
     picked = render_materials_bar(uid, "cards")
 
     cards_all = c.db.cards_of(uid)
@@ -742,7 +848,69 @@ def page_cards(uid: int):
                     '做成正面问题、背面答案的卡片。</div></div>', unsafe_allow_html=True)
         return
 
-    names = {m.material_id: short_name(m.filename) for m in mats}
+    # ---------- 掌握度统计 ----------
+    s = mastery_stats(cards)
+    cols = st.columns(4)
+    stats = [
+        (s["total"], "张卡片", "indigo", "当前勾选范围"),
+        (s["known"], "已掌握", "teal", "自测时点过「会了」"),
+        (s["unknown"], "待巩固", "amber", "点过「还不会」，可单独重背"),
+        (s["new"], "未复习", "rose", "还没翻过面"),
+    ]
+    for col, (num, label, cls, note_txt) in zip(cols, stats):
+        with col:
+            st.markdown(f'<div class="stat {cls}"><div class="stat-num">{num}</div>'
+                        f'<div class="stat-lbl">{label}</div>'
+                        f'<div class="stat-note">{note_txt}</div></div>',
+                        unsafe_allow_html=True)
+    st.progress(s["rate"], text=f"掌握度 {s['rate']:.0%}（会 {s['known']} / {s['total']} 张）")
+
+    # ---------- 自测入口 ----------
+    unknown_cards = [c_ for c_ in cards if c_.mastery == "unknown"]
+    quiz_running = bool(st.session_state.get("quiz_ids"))
+    b1, b2, b3 = st.columns(3)
+    with b1:
+        if st.button("开始自测（全部）", type="primary", key="start_quiz_all",
+                     use_container_width=True, disabled=quiz_running):
+            _quiz_begin(cards)
+            st.rerun()
+    with b2:
+        if st.button(f"只背还不会的（{len(unknown_cards)}）", key="start_quiz_unknown",
+                     use_container_width=True, disabled=not unknown_cards or quiz_running):
+            _quiz_begin(unknown_cards)
+            st.rerun()
+    with b3:
+        if st.button("重置自测记录", key="reset_mastery", use_container_width=True):
+            c.db.reset_mastery(uid, picked or None)
+            _quiz_clear()
+            st.rerun()
+
+    # ---------- 导出当前卡片（Anki / CSV） ----------
+    with st.container(border=True):
+        e_l, e_r1, e_r2 = st.columns([2.2, 1.2, 1.2], vertical_alignment="center")
+        with e_l:
+            st.markdown('<div class="panel-title">导出卡片</div>'
+                        f'<div class="panel-sub">范围为上面勾选的资料，共 {len(cards)} 张；'
+                        'CSV 给 Excel，Anki 文件可直接导入背卡。</div>',
+                        unsafe_allow_html=True)
+        with e_r1:
+            st.download_button("导出 CSV", cards_to_csv(cards),
+                               file_name=f"flashcards_{date.today():%Y%m%d}.csv",
+                               mime="text/csv", key="dl_cards_csv", use_container_width=True)
+        with e_r2:
+            st.download_button("导出 Anki", cards_to_anki(cards),
+                               file_name=f"flashcards_anki_{date.today():%Y%m%d}.txt",
+                               mime="text/plain", key="dl_cards_anki", use_container_width=True)
+
+    # ---------- 自测面板 ----------
+    if quiz_running:
+        st.markdown('<div class="group-title">自测区<span> · 翻面看答案，再点「会了 / 还不会」</span></div>',
+                    unsafe_allow_html=True)
+        _render_quiz(uid, cards)
+
+    # ---------- 全部卡片 ----------
+    st.markdown('<div class="group-title">全部卡片<span> · 点开看答案与出处</span></div>',
+                unsafe_allow_html=True)
     for m in mats:
         group = [card for card in cards if card.material_id == m.material_id]
         if not group:
@@ -752,7 +920,9 @@ def page_cards(uid: int):
         for card in group:
             with st.expander(card.question):
                 st.write(card.answer)
-                st.markdown(f'<span class="source-chip">出自第 {card.source_page} 页</span>',
+                label = MASTERY_SHORT.get(card.mastery, "未复习")
+                st.markdown(f'<span class="source-chip">出自第 {card.source_page} 页</span>'
+                            f'<span class="mastery-chip mastery-{card.mastery}">{label}</span>',
                             unsafe_allow_html=True)
 
 
@@ -937,8 +1107,19 @@ def page_history(uid: int):
                     f'<a class="inline-link" href="{page_href("qa")}" target="_self">去提问 →</a>'
                     '</div></div>', unsafe_allow_html=True)
         return
-    st.markdown(f'<div class="mat-line" style="margin-bottom:12px;"><b>{len(records)} 条记录</b>'
-                f'按时间从新到旧</div>', unsafe_allow_html=True)
+    h_l, h_r1, h_r2 = st.columns([3, 1.2, 1.2], vertical_alignment="center")
+    with h_l:
+        st.markdown(f'<div class="mat-line" style="margin-bottom:6px;"><b>{len(records)} 条记录</b>'
+                    f'按时间从新到旧 · 导出范围就是下面这些</div>', unsafe_allow_html=True)
+    with h_r1:
+        st.download_button("导出 Markdown", qa_to_markdown(records, st.session_state.get("username", "")),
+                           file_name=f"qa_history_{date.today():%Y%m%d}.md",
+                           mime="text/markdown", key="dl_qa_md", use_container_width=True)
+    with h_r2:
+        st.download_button("导出 CSV", qa_to_csv(records),
+                           file_name=f"qa_history_{date.today():%Y%m%d}.csv",
+                           mime="text/csv", key="dl_qa_csv", use_container_width=True)
+    st.write("")
     for r in records:
         missed = "资料里没提到这个" in r["answer"]
         badge = ('<span class="pri high">未命中·已拒答</span>' if missed else "")
@@ -1006,6 +1187,9 @@ def main():
     if st.session_state.get("_last_page") != page_key:
         st.session_state.show_upload = False
         st.session_state.show_add_todo = False
+        # 离开卡片页就结束当前自测，回来不会接着上次那张
+        for _k in ("quiz_ids", "quiz_idx", "quiz_reveal", "quiz_results"):
+            st.session_state.pop(_k, None)
         st.session_state._last_page = page_key
 
     if page_key in ADMIN_KEYS:
