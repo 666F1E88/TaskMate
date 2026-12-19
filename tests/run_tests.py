@@ -222,6 +222,88 @@ def main():
     check("连续追问仍优先同一份资料", bool(q3.source_pages) and "第5章" in q3.source_pages[0],
           str(q3.source_pages))
 
+    print("\n[10] 登录注册与账号状态")
+    ok_reg, msg_reg = c.db.register_user("beta_tester", "pass12345", "测试员")
+    check("注册成功", ok_reg, msg_reg)
+    ok_dup, _ = c.db.register_user("beta_tester", "pass12345")
+    check("重名注册被拒", not ok_dup)
+    ok_short, _ = c.db.register_user("ab", "pass12345")
+    check("过短用户名被拒", not ok_short)
+    ok_badname, _ = c.db.register_user("bad name!", "pass12345")
+    check("非法字符用户名被拒", not ok_badname)
+    ok_weak, _ = c.db.register_user("weak_pw", "123")
+    check("短密码被拒", not ok_weak)
+    u = c.db.verify_user("beta_tester", "pass12345")
+    check("注册后能登录，默认学生角色", u is not None and u.role == "student" and u.status == "active")
+    check("密码错误拒登", c.db.verify_user("beta_tester", "wrongpass") is None)
+    check("不存在的账号拒登", c.db.verify_user("nobody_here", "pass12345") is None)
+    admin = c.db.verify_user("admin", "admin123")
+    check("管理员账号可登录", admin is not None and admin.role == "admin")
+    c.db.set_user_status(u.user_id, "disabled")
+    check("停用后无法登录", c.db.verify_user("beta_tester", "pass12345") is None)
+    check("user_status 供登录页提示停用", c.db.user_status("beta_tester") == "disabled")
+    check("user_of 反映停用状态", c.db.user_of(u.user_id).status == "disabled")
+    c.db.set_user_status(u.user_id, "active")
+    check("恢复启用后能登录", c.db.verify_user("beta_tester", "pass12345") is not None)
+
+    print("\n[11] 后台管理统计与监控")
+    stats = c.db.site_stats()
+    check("统计含全部维度", all(k in stats for k in
+          ("users", "active_users", "materials", "pages", "cards", "qa", "todos")), str(stats))
+    check("用户数与库一致", stats["users"] == len(c.db.list_users()), str(stats["users"]))
+    check("活跃用户数不超过总数", stats["active_users"] <= stats["users"])
+    check("资料页数统计正确", stats["pages"] >= stats["materials"])
+    users = c.db.list_users()
+    check("用户列表带资料数与问答数",
+          all("material_count" in x and "qa_count" in x for x in users))
+    me_row = next(x for x in users if x["user_id"] == uid)
+    check("当前用户资料计数正确", me_row["material_count"] >= 2, str(me_row["material_count"]))
+    tester_row = next(x for x in users if x["username"] == "beta_tester")
+    check("新注册用户计数为 0", tester_row["material_count"] == 0 and tester_row["qa_count"] == 0)
+    admin_row = next(x for x in users if x["role"] == "admin")
+    check("列表里有管理员", admin_row["username"] == "admin")
+    all_mats = c.db.all_materials()
+    check("全站资料列表带用户名", len(all_mats) >= 2 and all(x.get("username") for x in all_mats))
+    all_qa_rows = c.db.all_qa()
+    check("全站问答列表带用户名", len(all_qa_rows) >= 2 and all(x.get("username") for x in all_qa_rows))
+    check("问答按编号倒序", all_qa_rows[0]["qa_id"] >= all_qa_rows[-1]["qa_id"])
+    check("问答监控能看到拒答记录",
+          any(settings.no_hit_message in (x.get("answer") or "") for x in all_qa_rows))
+
+    print("\n[12] Word（docx）解析")
+    import zipfile
+
+    def _make_docx(path: Path, paras: list[str]) -> None:
+        """用标准库造一个最小 docx（真实文件的简化版），测解析不用外部样例。"""
+        body = "".join(f"<w:p><w:r><w:t>{p}</w:t></w:r></w:p>" for p in paras)
+        xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+               '<w:document '
+               'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+               f"<w:body>{body}</w:body></w:document>")
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("word/document.xml", xml)
+
+    paras = ["## 第一章 概述"] + [f"第{i}条要点：分布式存储与计算的基本概念。" * 8 for i in range(1, 9)]
+    paras.append("作业请在2026-12-20前提交，逾期不收。")
+    docx_path = Path(TMP) / "beta_word.docx"
+    _make_docx(docx_path, paras)
+    prw = parse_file(docx_path)
+    check("docx 解析成功", prw.ok, prw.error)
+    n_pages = prw.page_count if hasattr(prw, "page_count") else len(prw.pages)
+    check("长文档按 ~500 字分页", n_pages >= 3, f"实际 {n_pages} 页")
+    joined = "\n".join(p.text for p in prw.pages)
+    check("分页不丢内容", all(f"第{i}条要点" in joined for i in (1, 4, 8)))
+    check("单页不超过 500 字加一个段落", all(len(p.text) <= 700 for p in prw.pages))
+    check("docx 里识别到 DDL 页", any(p.is_ddl for p in prw.pages))
+    ing_w = c.ingest.execute(uid, str(docx_path))
+    check("docx 入库成功", ing_w.ok, ing_w.error)
+    hits_w = c.qa.retrieve_only(uid, "分布式存储与计算的基本概念", material_ids=[ing_w.material.material_id])
+    check("docx 内容可被检索", len(hits_w) > 0)
+    bad_docx = Path(TMP) / "broken.docx"
+    bad_docx.write_bytes(b"not a zip")
+    pr_bad = parse_file(bad_docx)
+    check("损坏 docx 明确报错不崩溃", not pr_bad.ok and "解析失败" in pr_bad.error, pr_bad.error[:40])
+
     print("\n" + "=" * 60)
     print(f"  结果：{PASS} 通过 / {FAIL} 失败")
     print("=" * 60)
