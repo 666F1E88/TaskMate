@@ -107,6 +107,51 @@ def main():
                        "extract_ddl", "sync_ddl_to_todo", "erase_user_data"} <= names)
     check("每个工具有描述", all(t["function"].get("description") for t in TOOL_SCHEMAS))
 
+    print("\n[7] 卡片自测（掌握度）")
+    from coursebrain.application.cards import mastery_stats
+    mine = c.db.cards_of(uid)
+    cid = mine[0].card_id
+    check("新卡片默认未复习", all(x.mastery == "new" for x in mine))
+    check("标记已掌握写库", c.db.set_card_mastery(uid, cid, "known")
+          and next(x for x in c.db.cards_of(uid) if x.card_id == cid).mastery == "known")
+    check("非法掌握度被拒", not c.db.set_card_mastery(uid, cid, "mastered"))
+    check("不能改别人的卡片", not c.db.set_card_mastery(other, cid, "known"))
+    st1 = mastery_stats(c.db.cards_of(uid))
+    check("统计：已掌握 1 张", st1["known"] == 1 and st1["total"] == len(mine), str(st1))
+    check("掌握率按 掌握/总数 计算", st1["rate"] == round(1 / st1["total"], 4), str(st1["rate"]))
+    c.db.set_card_mastery(uid, cid, "unknown")
+    st2 = mastery_stats(c.db.cards_of(uid))
+    check("再点「还不会」→ 待巩固", st2["unknown"] == 1 and st2["known"] == 0, str(st2))
+    reset = c.db.reset_mastery(uid)
+    check("重置后全部回到未复习", reset >= 1 and all(x.mastery == "new" for x in c.db.cards_of(uid)))
+
+    print("\n[8] 导出（卡片→Anki/CSV，问答→Markdown/CSV）")
+    from coursebrain.application.export import (cards_to_anki, cards_to_csv,
+                                                qa_to_csv, qa_to_markdown)
+    c.db.set_card_mastery(uid, cid, "unknown")      # 让「待巩固」出现在导出内容里
+    mine = c.db.cards_of(uid)
+    anki = cards_to_anki(mine)
+    rows = [x for x in anki.splitlines() if x and not x.startswith("#")]
+    check("Anki 带 Tab 表头与 HTML 开关", anki.startswith("#separator:tab") and "#html:true" in anki)
+    check("Anki 一卡一行、三列（问题/答案/标签）",
+          len(rows) == len(mine) and all(len(x.split("\t")) == 3 for x in rows))
+    check("Anki 答案带出处", all("出自第" in x for x in rows))
+    check("Anki 给不会的卡打上待巩固标签", any("待巩固" in x for x in rows))
+    csv_cards = cards_to_csv(mine)
+    check("卡片 CSV 带 BOM（Excel 不乱码）", csv_cards.startswith("\ufeff"))
+    check("卡片 CSV 有表头与内容", "问题" in csv_cards and "答案" in csv_cards and "Q1" in csv_cards)
+    check("卡片 CSV 写中文掌握度", "待巩固" in csv_cards)
+
+    recs = c.db.qa_history(uid)
+    md = qa_to_markdown(recs, "demo")
+    check("问答 Markdown 含问题与答案", "用例图" in md and "**答**" in md)
+    check("问答 Markdown 含出处与编号", "第 3 页" in md and "QA-" in md)
+    check("问答 Markdown 标出拒答条数", "拒答 1 条" in md, md.splitlines()[4] if len(md.splitlines()) > 4 else "")
+    qcsv = qa_to_csv(recs)
+    check("问答 CSV 带 BOM 且含是否命中列", qcsv.startswith("\ufeff") and "是否命中" in qcsv and "否" in qcsv)
+    check("空数据导出不报错", cards_to_anki([]).startswith("#separator:tab")
+          and cards_to_csv([]).startswith("\ufeff") and qa_to_markdown([]).startswith("# "))
+
     print("\n" + "=" * 60)
     print(f"  结果：{PASS} 通过 / {FAIL} 失败")
     print("=" * 60)
