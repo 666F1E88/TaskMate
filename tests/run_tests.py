@@ -17,6 +17,9 @@ sys.path.insert(0, str(ROOT))
 TMP = tempfile.mkdtemp(prefix="coursebrain-test-")
 os.environ["COURSE_DB_PATH"] = str(Path(TMP) / "test.db")
 os.environ["TODO_DB_PATH"] = str(Path(TMP) / "todos.db")
+# 测试固定走本地检索（离线），不受 .env 里 DEEPSEEK_API_KEY 影响：
+# 否则有 key 时会调真模型，答案措辞不固定，且断言按离线抽取文案编写。
+os.environ["USE_MOCK_LLM"] = "1"
 
 from coursebrain.config import settings  # noqa: E402
 from coursebrain.container import build  # noqa: E402
