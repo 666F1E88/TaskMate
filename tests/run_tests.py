@@ -152,6 +152,73 @@ def main():
     check("空数据导出不报错", cards_to_anki([]).startswith("#separator:tab")
           and cards_to_csv([]).startswith("\ufeff") and qa_to_markdown([]).startswith("# "))
 
+    print("\n[9] 问题改写与追问（同义扩展 / 上下文）")
+    from coursebrain.application.rewrite import is_followup, rewrite
+    sample5 = ROOT / "demo" / "软件工程_第5章_测试与验收.txt"
+    ing5 = c.ingest.execute(uid, str(sample5))
+    check("第 5 章入库", ing5.ok, ing5.error)
+
+    rw = rewrite("结构测试怎么用？")
+    check("同义扩展：结构测试 → 白盒测试", "白盒测试" in rw.synonyms, str(rw.synonyms))
+    check("意图补词：怎么用 → 用法/适用/方法", bool(rw.intents), str(rw.intents))
+    check("改写保留原主题作为一条查询", any("结构测试" in q for q in rw.queries))
+    ans_rw = c.qa.execute(uid, "结构测试怎么用？", persist=False)
+    check("换个说法也能命中（结构测试→白盒）", ans_rw.hit and "白盒" in ans_rw.answer,
+          ans_rw.answer[:40])
+    check("改写说明标注同义扩展", "同义扩展" in ans_rw.rewrite_note, ans_rw.rewrite_note)
+
+    ans_func = c.qa.execute(uid, "功能测试有哪些方法？", persist=False)
+    check("功能测试 → 黑盒测试命中", ans_func.hit and "黑盒" in ans_func.answer)
+
+    rw_why = rewrite("边界值分析为什么叫这个名字")
+    check("「为什么叫这个名字」补定义意图", "定义" in rw_why.intents, str(rw_why.intents))
+    ans_why = c.qa.execute(uid, "边界值分析为什么叫这个名字", persist=False)
+    check("换问法仍命中边界值页", ans_why.hit and "边界值" in ans_why.answer)
+
+    ans_miss = c.qa.execute(uid, "量子力学黑洞理论", persist=False)
+    check("改写不放宽拒答", not ans_miss.hit and ans_miss.answer == settings.no_hit_message)
+
+    check("追问识别：除了第一点还有吗", is_followup("除了第一点还有吗"))
+    check("普通问题不误判为追问", not is_followup("用例图有哪些核心元素？"))
+    rw_ctx = rewrite("除了第一点还有吗", "软件测试有哪些内容？")
+    check("追问沿用上一问核心词", rw_ctx.is_followup and "软件测试" in rw_ctx.core,
+          rw_ctx.core)
+
+    q1 = c.qa.execute(uid, "软件测试有哪些内容？", persist=False)
+    check("上一问命中第 5 章第 1 页", bool(q1.source_pages)
+          and "第5章" in q1.source_pages[0] and "第 1 页" in q1.source_pages[0],
+          str(q1.source_pages))
+    q2 = c.qa.execute(uid, "除了第一点还有吗", persist=False,
+                      prev_question="软件测试有哪些内容？", prev_answer=q1.answer,
+                      prev_sources=q1.source_pages)
+    check("追问不再拒答", q2.hit and bool(q2.source_pages))
+    check("追问优先给上一轮没用过的页", bool(q2.source_pages) and "第 2 页" in q2.source_pages[0],
+          str(q2.source_pages))
+    check("追问答案来自新页", "按层次" in q2.answer or "单元测试" in q2.answer,
+          q2.answer[:40])
+    check("追问改写说明标注沿用上一问", "沿用上一问" in q2.rewrite_note, q2.rewrite_note)
+
+    hits_bb = c.qa.retrieve_only(uid, "除了第一点还有吗", prev_question="黑盒测试有哪些方法")
+    used_all = [f"{h.page.filename} 第 {h.page.page_num} 页" for h in hits_bb]
+    ans_bb = c.qa.execute(uid, "黑盒测试有哪些方法", persist=False)
+    first_pt = ans_bb.answer.splitlines()[0][2:].strip()
+    ans_more = c.qa.execute(uid, "除了第一点还有吗", persist=False,
+                            prev_question="黑盒测试有哪些方法",
+                            prev_answer=f"- {first_pt}", prev_sources=used_all)
+    check("同页还能补出剩余要点", "除了上面说过的" in ans_more.answer and first_pt not in ans_more.answer,
+          ans_more.answer[:50])
+    ans_none = c.qa.execute(uid, "还有吗", persist=False,
+                            prev_question="黑盒测试有哪些方法",
+                            prev_answer=ans_bb.answer, prev_sources=used_all)
+    check("要点都列完时如实说明", "列完" in ans_none.answer or "没再提到" in ans_none.answer,
+          ans_none.answer[:50])
+    q3 = c.qa.execute(uid, "还有吗", persist=False,
+                      prev_question="软件测试有哪些内容？",
+                      prev_answer=q1.answer + "\n" + q2.answer,
+                      prev_sources=q1.source_pages + q2.source_pages)
+    check("连续追问仍优先同一份资料", bool(q3.source_pages) and "第5章" in q3.source_pages[0],
+          str(q3.source_pages))
+
     print("\n" + "=" * 60)
     print(f"  结果：{PASS} 通过 / {FAIL} 失败")
     print("=" * 60)
