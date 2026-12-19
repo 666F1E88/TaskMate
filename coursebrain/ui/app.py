@@ -23,6 +23,7 @@ from coursebrain.application.cards import mastery_stats  # noqa: E402
 from coursebrain.application.export import (  # noqa: E402
     cards_to_anki, cards_to_csv, qa_to_csv, qa_to_markdown,
 )
+from coursebrain.application.rewrite import clean_core  # noqa: E402
 from coursebrain.ui.admin_pages import (  # noqa: E402
     page_admin_home, page_admin_materials, page_admin_qa,
     page_admin_settings, page_admin_users,
@@ -139,6 +140,8 @@ CUSTOM_CSS = """
              border-radius:7px;font-size:11px;border:1px solid #E8ECF4;margin-right:7px;}
   .source-chip {display:inline-block;background:#EEF2FF;color:#3730A3;padding:3px 10px;
                 border-radius:7px;font-size:11px;margin:8px 6px 0 0;border:1px solid #DDE1FF;}
+  .rewrite-note {display:inline-block;background:#F1F5F9;color:#64748B;border:1px solid #E2E8F0;
+                 border-radius:7px;font-size:11px;padding:2px 9px;margin-top:8px;line-height:1.6;}
   .pri {display:inline-block;padding:2px 9px;border-radius:6px;font-size:11px;font-weight:700;
         margin-right:7px;}
   .pri.high {background:#FFE4E6;color:#BE123C;}
@@ -559,29 +562,41 @@ def _bubble_text(text: str) -> str:
     return safe.replace("\n", "<br>")
 
 
-FOLLOWUP_WORDS = ("还有", "另外", "其他", "继续", "接着", "后面", "再讲", "补充")
+def _prev_turn(msgs: list) -> tuple[str, str, list[str]]:
+    """取当前对话的上一轮：最近一条有主题的上问、上一条回答、所有用过的来源。
 
-
-def _is_followup(q: str) -> bool:
-    """短问题且带追问词，视为上一问的追问。"""
-    s = q.strip().rstrip("。？?！!")
-    return len(s) <= 18 and any(k in s for k in FOLLOWUP_WORDS)
+    连续追问（先说「除了第一点还有吗」再说「还有吗」）时，上问本身没有主题词，
+    所以往前找最近一条真正带主题的问题，并把对话里已引用的页累积起来。
+    """
+    prev_q, prev_a, prev_s = "", "", []
+    for m in msgs:
+        if m["role"] == "user":
+            q = (m.get("content") or "").strip()
+            if clean_core(q):
+                prev_q = q
+        else:
+            ans = m.get("content", "")
+            prev_a = (prev_a + "\n" + ans).strip() if prev_a else ans
+            for src in m.get("sources", []):
+                if src not in prev_s:
+                    prev_s.append(src)
+    return prev_q, prev_a, prev_s
 
 
 def _append_chat(uid: int, question: str, material_ids: list[int] | None = None) -> None:
-    # 追问（"除了第一点还有吗"）本身没有检索词，容易误拒答；
-    # 把上一问的关键词合并进来再检索，展示的问题仍是用户原话。
-    effective = question
-    prev = next((m["content"] for m in reversed(_active_conv()["msgs"])
-                 if m["role"] == "user"), "")
-    if prev and _is_followup(question):
-        effective = f"{prev} {question}"
-    with st.spinner("正在翻资料…"):
-        result = get_container().qa.execute(uid, effective, material_ids=material_ids)
+    # 追问（"除了第一点还有吗"）本身没有检索词；由问答用例结合上一轮改写，
+    # 展示与落库仍是用户原话。
     msgs = _cur_msgs()
+    prev_q, prev_a, prev_s = _prev_turn(msgs)
+    with st.spinner("正在翻资料…"):
+        result = get_container().qa.execute(
+            uid, question, material_ids=material_ids,
+            prev_question=prev_q, prev_answer=prev_a, prev_sources=prev_s or None,
+        )
     msgs.append({"role": "user", "content": question})
     msgs.append({
         "role": "assistant", "content": result.answer, "sources": result.source_pages,
+        "rewrite": result.rewrite_note,
     })
 
 
@@ -670,11 +685,15 @@ def _chat_panel(uid: int, mats, picked: list[int]) -> None:
                 st.markdown(f'<div class="bubble-user">{_bubble_text(msg["content"])}</div>',
                             unsafe_allow_html=True)
             else:
+                chips = "".join(f'<span class="source-chip">{html.escape(src)}</span>'
+                                for src in msg.get("sources", []))
+                note = (f'<div class="rewrite-note">{html.escape(msg["rewrite"])}</div>'
+                        if msg.get("rewrite") else "")
                 st.markdown(
                     f'<div class="bubble-ai">{_bubble_text(msg["content"])}'
-                    + ("<br>" if msg.get("sources") else "")
-                    + "".join(f'<span class="source-chip">{html.escape(src)}</span>'
-                              for src in msg.get("sources", []))
+                    + ("<br>" + note if note else "")
+                    + ("<br>" if chips else "")
+                    + chips
                     + "</div>",
                     unsafe_allow_html=True,
                 )
