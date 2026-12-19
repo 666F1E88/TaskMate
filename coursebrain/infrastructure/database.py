@@ -260,6 +260,30 @@ class Database:
                               r["mastery"], r["material_id"], r["filename"] or "")
                     for r in rows]
 
+    def set_card_mastery(self, user_id: int, card_id: int, mastery: str) -> bool:
+        """记录一张卡片的自测结果：known 会了 / unknown 还不会 / new 重置。
+
+        只允许改自己的卡片（WHERE 带 user_id），返回是否真的改到一行。
+        """
+        if mastery not in ("new", "known", "unknown"):
+            return False
+        with _LOCK, self._conn() as c:
+            cur = c.execute("UPDATE flashcards SET mastery=? WHERE card_id=? AND user_id=?",
+                            (mastery, card_id, user_id))
+            return cur.rowcount > 0
+
+    def reset_mastery(self, user_id: int, material_ids: list[int] | None = None) -> int:
+        """把自测记录清回「未复习」；给了 material_ids 就只清这个范围。返回受影响行数。"""
+        with _LOCK, self._conn() as c:
+            if material_ids:
+                marks = ",".join("?" * len(material_ids))
+                cur = c.execute(
+                    f"UPDATE flashcards SET mastery='new' WHERE user_id=? AND material_id IN ({marks})",
+                    (user_id, *material_ids))
+            else:
+                cur = c.execute("UPDATE flashcards SET mastery='new' WHERE user_id=?", (user_id,))
+            return int(cur.rowcount)
+
     def add_qa(self, rec: QARecord) -> int:
         with _LOCK, self._conn() as c:
             cur = c.execute("INSERT INTO qa_records(user_id,material_id,question,answer,source_pages) VALUES(?,?,?,?,?)",
